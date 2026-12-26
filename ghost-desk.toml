@@ -1,0 +1,168 @@
+# ghost-desk v0.2 configuration
+# Features: invisible zoning, anti-sort layout guard, dedicated new-files zone,
+# unique taskbar folder windows, native sticky note, and zero-injection FPS/GPU/CPU HUD.
+
+[general]
+disable_auto_arrange = true
+auto_backup = true
+edge_padding_cols = 0
+edge_padding_rows = 0
+
+[watch]
+debounce_ms = 450
+mode = "new-only"
+restore_on_display_change = true
+hotkey_arrange = "Ctrl+Alt+G"
+hotkey_restore = "Ctrl+Alt+Z"
+hotkey_snapshot = "Ctrl+Alt+S"
+hotkey_quit = "Ctrl+Alt+Shift+Q"
+
+[guard]
+enabled = true
+poll_interval_ms = 600
+mass_drift_threshold = 2
+manual_drag = "all"
+
+[new_files]
+enabled = true
+anchor = "bottom-center"
+flow = "row-first"
+offset_cols = 0
+offset_rows = 0
+max_cols = 8
+max_rows = 3
+
+[folder_dedup]
+enabled = true
+mode = "same-name"
+poll_interval_ms = 350
+
+[note]
+enabled = true
+hotkey_toggle = "Ctrl+Alt+N"
+opacity = 228
+file_name = "ghost-desk-note.txt"
+
+[monitor]
+enabled = true
+topmost_hud = false
+hotkey_toggle = "Ctrl+Alt+M"
+hotkey_hud_mode = "Ctrl+Alt+T"
+opacity = 225
+refresh_ms = 1000
+enable_etw_fps = true
+
+[[zones]]
+name = "system"
+anchor = "top-left"
+flow = "column-first"
+sort_by = "name"
+offset_cols = 0
+offset_rows = 0
+max_cols = 1
+max_rows = 4
+
+[zones.rules]
+kinds = ["virtual"]
+extensions = []
+name_contains = []
+fallback = false
+
+[[zones]]
+name = "apps"
+anchor = "top-left"
+flow = "column-first"
+sort_by = "name"
+offset_cols = 1
+offset_rows = 0
+max_cols = 5
+max_rows = 10
+
+[zones.rules]
+kinds = ["shortcut"]
+extensions = ["lnk"]
+name_contains = []
+fallback = false
+
+[[zones]]
+name = "folders"
+anchor = "bottom-left"
+flow = "row-first"
+sort_by = "name"
+offset_cols = 0
+offset_rows = 0
+max_cols = 6
+max_rows = 3
+
+[zones.rules]
+kinds = ["folder"]
+extensions = []
+name_contains = []
+fallback = false
+
+[[zones]]
+name = "docs-media"
+anchor = "top-right"
+flow = "column-first"
+sort_by = "extension"
+offset_cols = 0
+offset_rows = 0
+max_cols = 4
+max_rows = 8
+
+[zones.rules]
+kinds = ["file"]
+extensions = [
+    "pdf",
+    "doc",
+    "docx",
+    "xls",
+    "xlsx",
+    "ppt",
+    "pptx",
+    "txt",
+    "md",
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "svg",
+    "gif",
+    "mp4",
+    "mkv",
+    "mp3",
+]
+name_contains = []
+fallback = false
+
+[[zones]]
+name = "links-games"
+anchor = "bottom-right"
+flow = "column-first"
+sort_by = "name"
+offset_cols = 0
+offset_rows = 0
+max_cols = 5
+max_rows = 5
+
+[zones.rules]
+kinds = ["shortcut"]
+extensions = ["url"]
+name_contains = []
+fallback = false
+
+[[zones]]
+name = "inbox"
+anchor = "bottom-right"
+flow = "column-first"
+sort_by = "modified-desc"
+offset_cols = 0
+offset_rows = 0
+max_cols = 4
+max_rows = 5
+
+[zones.rules]
+kinds = []
+extensions = []
+name_contains = []
+fallback = true

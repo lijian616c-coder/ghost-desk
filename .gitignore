@@ -1,0 +1,9 @@
+/target/
+/dist/
+/.ghost-desk-snapshots/
+ghost-desk-note.txt
+widgets_state.json
+pinned_layout.json
+*.log
+*.zip
+*.png
