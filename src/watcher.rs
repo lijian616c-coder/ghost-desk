@@ -52,6 +52,10 @@ const HK_PORTALS: i32 = 8;
 
 /// Unix timestamp (ms) of the last completed left-mouse drag gesture on the Windows desktop.
 static LAST_DESKTOP_DRAG_MS: AtomicU64 = AtomicU64::new(0);
+/// Total number of completed left-mouse drag gestures on the desktop (monotonic).
+static DESKTOP_DRAG_COUNT: AtomicU64 = AtomicU64::new(0);
+/// Drag count already attributed to accepted icon moves by the guard.
+static DRAGS_CONSUMED: AtomicU64 = AtomicU64::new(0);
 
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -437,17 +441,21 @@ fn reconcile_desktop_icons(
 
     let grid = DesktopGrid::from_metrics(&metrics, &icons);
     let last_drag = LAST_DESKTOP_DRAG_MS.load(Ordering::Relaxed);
-    let recent_desktop_drag = now_epoch_ms().saturating_sub(last_drag) <= 2500;
+    let recent_desktop_drag = now_epoch_ms().saturating_sub(last_drag) <= 3000;
+    let drag_total = DESKTOP_DRAG_COUNT.load(Ordering::Relaxed);
+    let drags_since = drag_total.saturating_sub(DRAGS_CONSUMED.load(Ordering::Relaxed)) as usize;
     let selected_ids = session.selected_icon_ids().unwrap_or_default();
 
     let is_intentional_user_drag = if drifted.len() == 1 {
         // Single-icon move when auto-arrange is off.
         true
-    } else if recent_desktop_drag {
+    } else if drags_since > 0 || recent_desktop_drag {
         // Multi-icon manual drag detection:
         // (a) >= 80% of moved icons are in Explorer's current SVGIO_SELECTION, OR
         // (b) user dragged & immediately deselected, and all moved icons shifted by a
-        //     consistent rigid translation vector (dx, dy) within 1 grid cell.
+        //     consistent rigid translation vector (dx, dy) within 1 grid cell, OR
+        // (c) several quick successive drags between two guard ticks: N drags can move at
+        //     most N x |selection| icons (Sort/Refresh never involves a left-drag at all).
         let in_selection = drifted
             .iter()
             .filter(|(id, _, _)| selected_ids.contains(&normalize_id(id)))
@@ -455,10 +463,14 @@ fn reconcile_desktop_icons(
         let selection_match = in_selection >= 2 && (in_selection * 5 >= drifted.len() * 4);
         let rigid_match =
             drifted.len() <= (icons.len() / 2).max(4) && is_rigid_translation(&drifted, &grid);
-        selection_match || rigid_match
+        let burst_match =
+            drags_since > 0 && drifted.len() <= drags_since * selected_ids.len().max(1);
+        selection_match || rigid_match || burst_match
     } else {
         false
     };
+    // Attribute all drags observed so far to this reconciliation round.
+    DRAGS_CONSUMED.store(drag_total, Ordering::Relaxed);
 
     if !is_intentional_user_drag {
         // Right-Click -> Sort By / Refresh / Explorer glitch: snap ALL drifted icons right back!
@@ -704,9 +716,15 @@ impl DragTracker {
                 self.max_dist = d;
             }
         } else if !pressed && self.down {
+            // Include the release point: a fast flick may have had no intermediate samples.
+            let d_up = (pt.x - self.down_pos.x)
+                .abs()
+                .max((pt.y - self.down_pos.y).abs());
+            self.max_dist = self.max_dist.max(d_up);
             let up_on_desktop = is_point_on_desktop(pt);
-            if self.max_dist >= 16 && (self.down_on_desktop || up_on_desktop) {
+            if self.max_dist >= 12 && (self.down_on_desktop || up_on_desktop) {
                 LAST_DESKTOP_DRAG_MS.store(now_epoch_ms(), Ordering::Relaxed);
+                DESKTOP_DRAG_COUNT.fetch_add(1, Ordering::Relaxed);
             }
             self.down = false;
             self.max_dist = 0;
@@ -882,7 +900,7 @@ fn run_ui_and_hotkey_loop(
         )
         .context("Failed to create hidden listener window")?;
 
-        let _ = SetTimer(Some(hwnd), TIMER_DRAG_TRACK, 50, None);
+        let _ = SetTimer(Some(hwnd), TIMER_DRAG_TRACK, 15, None);
         let _ = SetTimer(Some(hwnd), TIMER_CONFIG_WATCH, 1500, None);
 
         portal_ui::init_portals(config_path.clone(), metrics.clone());
