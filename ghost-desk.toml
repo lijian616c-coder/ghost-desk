@@ -36,7 +36,7 @@ max_rows = 3
 
 [folder_dedup]
 enabled = true
-mode = "same-name"
+mode = "same-path"
 poll_interval_ms = 350
 
 [note]

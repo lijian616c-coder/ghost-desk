@@ -235,7 +235,7 @@ pub enum FolderDedupMode {
 
 impl Default for FolderDedupMode {
     fn default() -> Self {
-        Self::SameName
+        Self::SamePath
     }
 }
 
@@ -253,7 +253,7 @@ impl Default for FolderDedupConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            mode: FolderDedupMode::SameName,
+            mode: FolderDedupMode::SamePath,
             poll_interval_ms: default_dedup_poll_ms(),
         }
     }
