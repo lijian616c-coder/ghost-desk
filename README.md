@@ -45,6 +45,30 @@
   * **游戏模式（`HUD`）**：自动收起下方便签，仅保留顶部极简监控条，切换为 **置顶 + 100% 鼠标穿透**。
 * **安全 CPU 温度接入**：绝不使用易触发反作弊的 `WinRing0` 驱动，也不展示假 ACPI 静态温度；若后台同时开启 **HWiNFO64（启用 Shared Memory）** 或 **CoreTemp**，面板会自动零开销读取精准 CPU 封装温度。
 
+### 6. 桌面文件夹指向区（Folder Portals）
+* 在桌面上固定任意多个 **内嵌资源管理器视图**，每个永久指向一个具体文件夹：**只有地址栏，没有侧边栏、功能区、状态栏**。
+* 基于官方 `IExplorerBrowser` 控件（与资源管理器同一套视图），原生支持双击打开、拖放进出、`F2` 重命名、`Delete`、`Ctrl+C / V / A`、右键菜单、列排序。
+* 紧凑暗色顶栏：`后退` / `上一级` / `回到指向的文件夹` 三个按钮 + 可直接输入路径回车跳转的地址栏 + 指向区名称。
+* 沉底在普通窗口之下、`Win + D` 不消失；拖动顶栏移动、拖动边缘调整大小，位置按名称自动记忆。
+* **桌面图标自动让位**：指向区或监控面板放下/移动后，被盖住的桌面图标会自动挪到所属分区的空位并重新锁定。
+* 修改 `ghost-desk.toml` 或使用 CLI 增删后 **后台自动热加载**，无需重启。
+
+```powershell
+ghost-desk portal add "D:\Downloads" --name 下载               # 默认详细信息视图
+ghost-desk portal add "D:\Projects" --name 项目 --view icons     # details / icons / list / tiles / thumbnails
+ghost-desk portal list
+ghost-desk portal remove 下载
+```
+
+或直接写入配置：
+
+```toml
+[[portals]]
+name = "下载"
+path = 'D:\Downloads'
+view = "details"
+```
+
 ---
 
 ## 快速上手
@@ -72,6 +96,7 @@ cargo build --release
 | `Ctrl + Alt + S` | 保存当前分辨率快照并锁定当前手动布局 |
 | `Ctrl + Alt + N` / `Ctrl + Alt + M` | 显示 / 隐藏监控 + 便签二合一面板 |
 | `Ctrl + Alt + T` | 切换：**桌面贴底二合一 (`DESK`)** ↔ **收起便签、置顶鼠标穿透游戏 HUD (`HUD`)** |
+| `Ctrl + Alt + F` | 显示 / 隐藏全部文件夹指向区 |
 | `Ctrl + Alt + Shift + Q` | 干净退出后台（解除图标锁死、保存便签、关闭面板、停止 ETW） |
 
 ---
@@ -86,6 +111,7 @@ ghost-desk arrange               # 执行隐形分区排版并锁定（自动先
 ghost-desk snapshot [name]       # 保存命名或按当前分辨率命名的布局快照
 ghost-desk restore [name]        # 恢复备份（默认 last_backup）
 ghost-desk stats                 # 终端采样打印 GPU/CPU/RAM/ETW FPS 实时状态
+ghost-desk portal add <路径>      # 新增桌面文件夹指向区（portal list / portal remove <名称>）
 ghost-desk watch --verbose       # 前台带日志运行完整后台守护（便于调试）
 ```
 
@@ -101,6 +127,7 @@ src/
 ├── dedup.rs      # IShellWindows 任务栏同名/同路径文件夹去重（兼容 Win11 多标签）
 ├── monitor.rs    # 动态 NVML GPU + Win32 CPU/RAM + HWiNFO/CoreTemp + 零注入 ETW DXGI/D3D9/DxgKrnl FPS
 ├── panel_ui.rs   # 原生 Win32/DWM 紧凑监控+便签二合一卡片与置顶穿透 HUD
+├── portal_ui.rs  # IExplorerBrowser 桌面文件夹指向区（无侧边栏 + 地址栏 + 热加载）
 ├── watcher.rs    # 单实例守卫、防排序锁死、多选拖拽识别、目录监听与全局热键调度
 ├── snapshot.rs   # 多分辨率快照备份与恢复
 └── config.rs     # TOML 配置定义与默认模板

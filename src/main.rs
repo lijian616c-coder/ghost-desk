@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-use ghost_desk::config::Config;
+use ghost_desk::config::{Config, PortalConfig, PortalView};
 use ghost_desk::desktop::DesktopSession;
 use ghost_desk::layout::DesktopGrid;
 use ghost_desk::monitor::HardwareMonitor;
@@ -68,12 +68,40 @@ enum Commands {
         samples: u32,
     },
 
-    /// Run full daemon (anti-sort lock guard + new-files zone + folder dedup + sticky note + HUD).
+    /// Run full daemon (anti-sort lock guard + new-files zone + folder dedup + portals + panel).
     Watch {
         /// Print diagnostic events to stderr.
         #[arg(short, long)]
         verbose: bool,
     },
+
+    /// Manage desktop folder portals (embedded sidebar-free Explorer views pinned to the desktop).
+    Portal {
+        #[command(subcommand)]
+        action: PortalCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum PortalCmd {
+    /// Add a folder portal (the running daemon picks it up automatically).
+    Add {
+        /// Folder path the portal permanently points to.
+        path: String,
+        /// Display name shown in the portal header (defaults to the folder name).
+        #[arg(short, long)]
+        name: Option<String>,
+        /// View mode: details / icons / list / tiles / thumbnails.
+        #[arg(short, long, default_value = "details")]
+        view: String,
+    },
+    /// Remove a folder portal by name.
+    Remove {
+        /// Portal name.
+        name: String,
+    },
+    /// List configured folder portals.
+    List,
 }
 
 fn main() -> Result<()> {
@@ -225,6 +253,57 @@ fn main() -> Result<()> {
         }
         Commands::Watch { verbose } => {
             run_watch_daemon(config_path, verbose)?;
+        }
+        Commands::Portal { action } => {
+            let mut cfg = Config::load_or_default(&config_path)?;
+            match action {
+                PortalCmd::Add { path, name, view } => {
+                    let p = std::path::Path::new(path.trim().trim_matches('"'));
+                    if !p.is_dir() {
+                        anyhow::bail!("Folder does not exist: {}", p.display());
+                    }
+                    let abs = std::fs::canonicalize(p)
+                        .map(|c| {
+                            let s = c.to_string_lossy().to_string();
+                            s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+                        })
+                        .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                    let name = name.unwrap_or_else(|| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| abs.clone())
+                    });
+                    let view: PortalView = view.parse().map_err(anyhow::Error::msg)?;
+                    if cfg.portals.iter().any(|x| x.name == name) {
+                        anyhow::bail!("A portal named '{name}' already exists");
+                    }
+                    cfg.portals.push(PortalConfig {
+                        name: name.clone(),
+                        path: abs.clone(),
+                        view,
+                    });
+                    cfg.save(&config_path)?;
+                    println!("Added portal '{name}' -> {abs}");
+                }
+                PortalCmd::Remove { name } => {
+                    let before = cfg.portals.len();
+                    cfg.portals.retain(|x| x.name != name);
+                    if cfg.portals.len() == before {
+                        anyhow::bail!("No portal named '{name}'");
+                    }
+                    cfg.save(&config_path)?;
+                    println!("Removed portal '{name}'");
+                }
+                PortalCmd::List => {
+                    if cfg.portals.is_empty() {
+                        println!("No folder portals configured.");
+                    }
+                    for x in &cfg.portals {
+                        println!("{:<16} {:<11} {}", x.name, format!("{:?}", x.view), x.path);
+                    }
+                }
+            }
         }
     }
 

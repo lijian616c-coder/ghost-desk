@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,9 @@ pub struct WidgetsState {
     pub panel_rect: Option<SavedRect>,
     /// Whether the panel is currently in compact topmost click-through Game HUD mode.
     pub panel_topmost: Option<bool>,
+    /// Saved bounds of each desktop folder portal, keyed by portal name.
+    #[serde(default)]
+    pub portal_rects: HashMap<String, SavedRect>,
 }
 
 impl WidgetsState {

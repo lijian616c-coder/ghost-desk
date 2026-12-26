@@ -1,6 +1,7 @@
-# ghost-desk v0.2 configuration
+# ghost-desk configuration
 # Features: invisible zoning, anti-sort layout guard, dedicated new-files zone,
-# unique taskbar folder windows, native sticky note, and zero-injection FPS/GPU/CPU HUD.
+# unique taskbar folder windows, desktop folder portals, and a compact
+# zero-injection FPS/GPU/CPU monitor + sticky note panel.
 
 [general]
 disable_auto_arrange = true
@@ -16,6 +17,7 @@ hotkey_arrange = "Ctrl+Alt+G"
 hotkey_restore = "Ctrl+Alt+Z"
 hotkey_snapshot = "Ctrl+Alt+S"
 hotkey_quit = "Ctrl+Alt+Shift+Q"
+hotkey_portals = "Ctrl+Alt+F"
 
 [guard]
 enabled = true
@@ -166,3 +168,9 @@ kinds = []
 extensions = []
 name_contains = []
 fallback = true
+
+# 文件夹指向区示例（取消注释保存即可，后台会自动热加载；也可用 `ghost-desk portal add <路径>`）：
+# [[portals]]
+# name = "下载"
+# path = 'D:\Downloads'
+# view = "details"   # details / icons / list / tiles / thumbnails

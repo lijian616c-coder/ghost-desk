@@ -307,6 +307,7 @@ impl UnifiedPanelHandle {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            crate::portal_ui::report_window_rect("panel", hwnd);
 
             if show_monitor {
                 let _ = SetTimer(
@@ -351,65 +352,75 @@ impl UnifiedPanelHandle {
     /// - Desktop Mode (`DESK`): full 2-in-1 Monitor + Note card pinned at desktop depth.
     /// - Game HUD Mode (`HUD`): collapses to ONLY the compact monitor strip, topmost & click-through.
     pub fn toggle_hud_mode(&self) {
-        PANEL_STATE.with(|cell| {
-            let mut borrow = cell.borrow_mut();
-            let Some(rt) = borrow.as_mut() else {
-                return;
-            };
+        let mut wr = RECT::default();
+        let _ = unsafe { GetWindowRect(self.hwnd, &mut wr) };
+        let cur_w = (wr.right - wr.left).max(260);
+        let cur_h = wr.bottom - wr.top;
 
-            let mut wr = RECT::default();
-            let _ = unsafe { GetWindowRect(self.hwnd, &mut wr) };
-            let cur_w = (wr.right - wr.left).max(260);
-            let cur_h = wr.bottom - wr.top;
-
-            if !rt.topmost_hud && rt.show_note && cur_h > rt.header_h + 20 {
-                rt.expanded_height = cur_h;
-            }
-
-            rt.topmost_hud = !rt.topmost_hud;
-            let topmost = rt.topmost_hud;
-            let target_h = if topmost || !rt.show_note {
-                rt.header_h
-            } else {
-                rt.expanded_height.max(rt.header_h + 80)
-            };
-
-            unsafe {
-                if let Some(eh) = rt.edit_hwnd {
-                    let _ = ShowWindow(eh, if topmost { SW_HIDE } else { SW_SHOW });
+        // Update state inside a short borrow, then release it BEFORE any Win32 call that may
+        // synchronously re-enter panel_wnd_proc (SetWindowPos -> WM_WINDOWPOSCHANGING/WM_SIZE).
+        let Some((topmost, target_h, edit_hwnd, config_path, expanded)) =
+            PANEL_STATE.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                let rt = borrow.as_mut()?;
+                if !rt.topmost_hud && rt.show_note && cur_h > rt.header_h + 20 {
+                    rt.expanded_height = cur_h;
                 }
-
-                let mut ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
-                if topmost {
-                    ex |= WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0;
+                rt.topmost_hud = !rt.topmost_hud;
+                let topmost = rt.topmost_hud;
+                let target_h = if topmost || !rt.show_note {
+                    rt.header_h
                 } else {
-                    ex &= !(WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0);
-                }
-                let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex as isize);
-
-                let z = if topmost { HWND_TOPMOST } else { HWND_BOTTOM };
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    Some(z),
-                    wr.left,
-                    wr.top,
-                    cur_w,
+                    rt.expanded_height.max(rt.header_h + 80)
+                };
+                Some((
+                    topmost,
                     target_h,
-                    SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
-                let _ = InvalidateRect(Some(self.hwnd), None, false);
+                    rt.edit_hwnd,
+                    rt.config_path.clone(),
+                    rt.expanded_height,
+                ))
+            })
+        else {
+            return;
+        };
+
+        unsafe {
+            if let Some(eh) = edit_hwnd {
+                let _ = ShowWindow(eh, if topmost { SW_HIDE } else { SW_SHOW });
             }
 
-            let mut state = WidgetsState::load(&rt.config_path);
-            state.panel_topmost = Some(topmost);
-            state.panel_rect = Some(SavedRect {
-                x: wr.left,
-                y: wr.top,
-                w: cur_w,
-                h: rt.expanded_height,
-            });
-            state.save(&rt.config_path);
+            let mut ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
+            if topmost {
+                ex |= WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0;
+            } else {
+                ex &= !(WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0);
+            }
+            let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex as isize);
+
+            let z = if topmost { HWND_TOPMOST } else { HWND_BOTTOM };
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(z),
+                wr.left,
+                wr.top,
+                cur_w,
+                target_h,
+                SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+        crate::portal_ui::report_window_rect("panel", self.hwnd);
+
+        let mut state = WidgetsState::load(&config_path);
+        state.panel_topmost = Some(topmost);
+        state.panel_rect = Some(SavedRect {
+            x: wr.left,
+            y: wr.top,
+            w: cur_w,
+            h: expanded,
         });
+        state.save(&config_path);
     }
 
     pub fn destroy(&self) {
@@ -611,6 +622,7 @@ unsafe extern "system" fn panel_wnd_proc(
         }
         WM_EXITSIZEMOVE => {
             save_panel_rect(hwnd);
+            crate::portal_ui::report_window_rect("panel", hwnd);
             LRESULT(0)
         }
         WM_COMMAND => {

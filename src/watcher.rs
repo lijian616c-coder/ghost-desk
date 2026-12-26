@@ -29,14 +29,17 @@ use crate::desktop::{
     DesktopMetrics, DesktopSession, Point, init_dpi_awareness, known_desktop_dirs, normalize_id,
 };
 use crate::layout::{
-    DesktopGrid, compute_full_layout, compute_new_arrivals_layout, is_in_new_files_zone,
+    DesktopGrid, compute_full_layout, compute_incremental_layout, compute_new_arrivals_layout,
+    icons_covered_by_reserved, is_in_new_files_zone, take_reserved_dirty,
 };
 use crate::panel_ui::UnifiedPanelHandle;
+use crate::portal_ui;
 use crate::pinned::{PinnedEntry, PinnedLayout};
 use crate::snapshot::{LayoutSnapshot, load_snapshot_file, save_snapshot_file};
 
 const WM_GHOST_WAKE: u32 = WM_USER + 102;
 const TIMER_DRAG_TRACK: usize = 9301;
+const TIMER_CONFIG_WATCH: usize = 9302;
 
 const HK_ARRANGE: i32 = 1;
 const HK_RESTORE: i32 = 2;
@@ -45,6 +48,7 @@ const HK_QUIT: i32 = 4;
 const HK_PANEL_TOGGLE_1: i32 = 5;
 const HK_PANEL_TOGGLE_2: i32 = 6;
 const HK_HUD_MODE: i32 = 7;
+const HK_PORTALS: i32 = 8;
 
 /// Unix timestamp (ms) of the last completed left-mouse drag gesture on the Windows desktop.
 static LAST_DESKTOP_DRAG_MS: AtomicU64 = AtomicU64::new(0);
@@ -171,6 +175,7 @@ pub fn run_watch_daemon(config_path: PathBuf, verbose: bool) -> Result<()> {
     let mut last_dedup_tick = Instant::now();
     let mut pending_fs_deadline: Option<Instant> = None;
     let mut pending_display_deadline: Option<Instant> = None;
+    let mut pending_evict_deadline: Option<Instant> = None;
 
     loop {
         let now = Instant::now();
@@ -309,6 +314,15 @@ pub fn run_watch_daemon(config_path: PathBuf, verbose: bool) -> Result<()> {
         if cfg.guard.enabled && now.duration_since(last_guard_tick) >= guard_interval {
             last_guard_tick = now;
             reconcile_desktop_icons(&session, &cfg, &config_path, &mut pinned, false, verbose);
+        }
+
+        // Folder portals / panel moved or resized -> relocate any icons hidden underneath them.
+        if take_reserved_dirty() {
+            pending_evict_deadline = Some(now + Duration::from_millis(450));
+        }
+        if pending_evict_deadline.is_some_and(|d| now >= d) && !is_left_mouse_down() {
+            pending_evict_deadline = None;
+            evict_icons_under_reserved(&session, &cfg, &config_path, &mut pinned, verbose);
         }
     }
 
@@ -502,6 +516,53 @@ fn reconcile_desktop_icons(
     }
     if !snap_back.is_empty() {
         let _ = session.set_positions(&snap_back);
+    }
+}
+
+/// Move desktop icons that sit underneath a folder portal or the panel to the nearest free cell
+/// of their own zone, and lock the new positions.
+fn evict_icons_under_reserved(
+    session: &DesktopSession,
+    cfg: &Config,
+    config_path: &PathBuf,
+    pinned: &mut PinnedLayout,
+    verbose: bool,
+) {
+    let (Ok(metrics), Ok(icons)) = (session.metrics(), session.list_icons()) else {
+        return;
+    };
+    let covered = icons_covered_by_reserved(&metrics, &icons);
+    if covered.is_empty() {
+        return;
+    }
+    let plan = compute_incremental_layout(cfg, &metrics, &icons, &covered);
+    let targets: Vec<(String, Point)> = plan.moves.iter().map(|m| (m.id.clone(), m.to)).collect();
+    if targets.is_empty() || session.set_positions(&targets).is_err() {
+        return;
+    }
+    for m in &plan.moves {
+        let key = normalize_id(&m.id);
+        match pinned.entries.get_mut(&key) {
+            Some(e) => e.pos = m.to,
+            None => {
+                pinned.entries.insert(
+                    key,
+                    PinnedEntry {
+                        id: m.id.clone(),
+                        display_name: m.display_name.clone(),
+                        pos: m.to,
+                        is_new_arrival: false,
+                    },
+                );
+            }
+        }
+    }
+    let _ = pinned.save(config_path);
+    if verbose {
+        eprintln!(
+            "[ghost-desk] relocated {} icon(s) out from under portals/panel",
+            plan.moves.len()
+        );
     }
 }
 
@@ -704,6 +765,8 @@ unsafe extern "system" fn hidden_wnd_proc(
                         ctx.drag_tracker.poll();
                     }
                 });
+            } else if wparam.0 == TIMER_CONFIG_WATCH {
+                portal_ui::reload_if_config_changed();
             }
             LRESULT(0)
         }
@@ -717,6 +780,10 @@ unsafe extern "system" fn hidden_wnd_proc(
         }
         WM_HOTKEY => {
             let id = wparam.0 as i32;
+            if id == HK_PORTALS {
+                portal_ui::toggle_portals();
+                return LRESULT(0);
+            }
             UI_CTX.with(|cell| {
                 if let Some(ctx) = cell.borrow().as_ref() {
                     match id {
@@ -762,6 +829,8 @@ fn run_ui_and_hotkey_loop(
     verbose: bool,
 ) -> Result<()> {
     init_dpi_awareness();
+    // STA + OLE are required by the embedded IExplorerBrowser (drag & drop, clipboard, menus).
+    let ole_ok = unsafe { windows::Win32::System::Ole::OleInitialize(None).is_ok() };
 
     let panel = if cfg.note.enabled || cfg.monitor.enabled {
         match UnifiedPanelHandle::create(config_path.clone(), &cfg.note, &cfg.monitor, &metrics) {
@@ -814,6 +883,9 @@ fn run_ui_and_hotkey_loop(
         .context("Failed to create hidden listener window")?;
 
         let _ = SetTimer(Some(hwnd), TIMER_DRAG_TRACK, 50, None);
+        let _ = SetTimer(Some(hwnd), TIMER_CONFIG_WATCH, 1500, None);
+
+        portal_ui::init_portals(config_path.clone(), metrics.clone());
 
         let hotkeys = [
             (HK_ARRANGE, &cfg.watch.hotkey_arrange, "reset-arrange"),
@@ -826,6 +898,7 @@ fn run_ui_and_hotkey_loop(
                 "toggle-panel-alt",
             ),
             (HK_HUD_MODE, &cfg.monitor.hotkey_hud_mode, "toggle-hud-mode"),
+            (HK_PORTALS, &cfg.watch.hotkey_portals, "toggle-portals"),
             (HK_QUIT, &cfg.watch.hotkey_quit, "quit"),
         ];
 
@@ -855,11 +928,16 @@ fn run_ui_and_hotkey_loop(
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if portal_ui::translate_accelerator(&msg) {
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
         let _ = KillTimer(Some(hwnd), TIMER_DRAG_TRACK);
+        let _ = KillTimer(Some(hwnd), TIMER_CONFIG_WATCH);
+        portal_ui::destroy_portals();
         for id in registered {
             let _ = UnregisterHotKey(Some(hwnd), id);
         }
@@ -874,6 +952,10 @@ fn run_ui_and_hotkey_loop(
             }
         }
     });
+
+    if ole_ok {
+        unsafe { windows::Win32::System::Ole::OleUninitialize() };
+    }
 
     Ok(())
 }

@@ -1,7 +1,84 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use crate::config::{Anchor, Config, Flow, MatchRule, NewFilesConfig, SortBy, ZoneConfig};
-use crate::desktop::{DesktopIcon, DesktopMetrics, Point, normalize_id};
+use crate::desktop::{DesktopIcon, DesktopMetrics, Point, Rect, normalize_id};
+
+// ---------------------------------------------------------------------------
+// Reserved screen areas (folder portals, monitor/note panel) that icons must not sit under.
+// ---------------------------------------------------------------------------
+
+static RESERVED: OnceLock<Mutex<HashMap<String, Rect>>> = OnceLock::new();
+static RESERVED_DIRTY: AtomicBool = AtomicBool::new(false);
+
+fn reserved_map() -> &'static Mutex<HashMap<String, Rect>> {
+    RESERVED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Register (or clear with `None`) a screen rectangle that desktop icons should avoid.
+pub fn set_reserved_rect(key: &str, rect: Option<Rect>) {
+    if let Ok(mut map) = reserved_map().lock() {
+        let changed = match rect {
+            Some(r) => map.insert(key.to_string(), r) != Some(r),
+            None => map.remove(key).is_some(),
+        };
+        if changed {
+            RESERVED_DIRTY.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Returns true (once) if reserved areas changed since the last call.
+pub fn take_reserved_dirty() -> bool {
+    RESERVED_DIRTY.swap(false, Ordering::Relaxed)
+}
+
+pub fn reserved_rects() -> Vec<Rect> {
+    reserved_map()
+        .lock()
+        .map(|m| m.values().copied().collect())
+        .unwrap_or_default()
+}
+
+fn cell_hits(grid: &DesktopGrid, col: i32, row: i32, rects: &[Rect]) -> bool {
+    let p = grid.cell_to_point(col, row);
+    let (l, t, r, b) = (p.x, p.y, p.x + grid.cell_w, p.y + grid.cell_h);
+    rects
+        .iter()
+        .any(|rc| l < rc.right && r > rc.left && t < rc.bottom && b > rc.top)
+}
+
+fn mark_reserved_cells(grid: &DesktopGrid, occupied: &mut HashSet<(i32, i32)>) {
+    let rects = reserved_rects();
+    if rects.is_empty() {
+        return;
+    }
+    for c in 0..grid.cols {
+        for r in 0..grid.rows {
+            if cell_hits(grid, c, r, &rects) {
+                occupied.insert((c, r));
+            }
+        }
+    }
+}
+
+/// Normalized IDs of desktop icons currently hidden underneath a reserved area.
+pub fn icons_covered_by_reserved(metrics: &DesktopMetrics, icons: &[DesktopIcon]) -> HashSet<String> {
+    let rects = reserved_rects();
+    let mut out = HashSet::new();
+    if rects.is_empty() {
+        return out;
+    }
+    let grid = DesktopGrid::from_metrics(metrics, icons);
+    for icon in icons {
+        let (c, r) = grid.point_to_cell(icon.pos);
+        if grid.in_bounds(c, r) && cell_hits(&grid, c, r, &rects) {
+            out.insert(normalize_id(&icon.id));
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone)]
 pub struct DesktopGrid {
@@ -117,6 +194,7 @@ pub fn compute_full_layout(
 ) -> LayoutPlan {
     let grid = DesktopGrid::from_metrics(metrics, icons);
     let mut occupied: HashSet<(i32, i32)> = HashSet::new();
+    mark_reserved_cells(&grid, &mut occupied);
 
     let mut buckets: Vec<Vec<&DesktopIcon>> = vec![Vec::new(); config.zones.len()];
     let fallback_idx = config
@@ -164,6 +242,7 @@ pub fn compute_new_arrivals_layout(
 ) -> LayoutPlan {
     let grid = DesktopGrid::from_metrics(metrics, icons);
     let mut occupied: HashSet<(i32, i32)> = HashSet::new();
+    mark_reserved_cells(&grid, &mut occupied);
     let mut to_place: Vec<&DesktopIcon> = Vec::new();
 
     for icon in icons {
@@ -207,6 +286,7 @@ pub fn compute_incremental_layout(
 ) -> LayoutPlan {
     let grid = DesktopGrid::from_metrics(metrics, icons);
     let mut occupied: HashSet<(i32, i32)> = HashSet::new();
+    mark_reserved_cells(&grid, &mut occupied);
     let mut to_place: Vec<&DesktopIcon> = Vec::new();
 
     for icon in icons {

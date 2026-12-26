@@ -21,8 +21,45 @@ pub struct Config {
     pub note: NoteConfig,
     #[serde(default)]
     pub monitor: MonitorConfig,
+    /// Desktop folder portals: embedded sidebar-free Explorer views pinned to the desktop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub portals: Vec<PortalConfig>,
     #[serde(default = "default_zones")]
     pub zones: Vec<ZoneConfig>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PortalView {
+    #[default]
+    Details,
+    Icons,
+    List,
+    Tiles,
+    Thumbnails,
+}
+
+impl std::str::FromStr for PortalView {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "details" | "detail" => Ok(Self::Details),
+            "icons" | "icon" => Ok(Self::Icons),
+            "list" => Ok(Self::List),
+            "tiles" | "tile" => Ok(Self::Tiles),
+            "thumbnails" | "thumbnail" => Ok(Self::Thumbnails),
+            other => Err(format!("unknown view '{other}' (details/icons/list/tiles/thumbnails)")),
+        }
+    }
+}
+
+/// A desktop folder portal permanently pointing at `path`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortalConfig {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub view: PortalView,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +126,9 @@ pub struct WatchConfig {
     /// Global hotkey to exit the silent daemon cleanly (unlocks desktop icons).
     #[serde(default = "default_hotkey_quit")]
     pub hotkey_quit: String,
+    /// Global hotkey to show / hide all desktop folder portals.
+    #[serde(default = "default_hotkey_portals")]
+    pub hotkey_portals: String,
 }
 
 impl Default for WatchConfig {
@@ -101,6 +141,7 @@ impl Default for WatchConfig {
             hotkey_restore: default_hotkey_restore(),
             hotkey_snapshot: default_hotkey_snapshot(),
             hotkey_quit: default_hotkey_quit(),
+            hotkey_portals: default_hotkey_portals(),
         }
     }
 }
@@ -426,6 +467,10 @@ fn default_hotkey_quit() -> String {
     "Ctrl+Alt+Shift+Q".to_string()
 }
 
+fn default_hotkey_portals() -> String {
+    "Ctrl+Alt+F".to_string()
+}
+
 fn default_hotkey_note() -> String {
     "Ctrl+Alt+N".to_string()
 }
@@ -546,6 +591,7 @@ impl Default for Config {
             folder_dedup: FolderDedupConfig::default(),
             note: NoteConfig::default(),
             monitor: MonitorConfig::default(),
+            portals: Vec::new(),
             zones: default_zones(),
         }
     }
@@ -596,12 +642,27 @@ impl Config {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let content = format!(
-            "# ghost-desk v0.2 configuration\n\
+        Self::default().save(path)
+    }
+
+    /// Serialize this configuration to disk (the running daemon hot-reloads portal changes).
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let mut content = format!(
+            "# ghost-desk configuration\n\
              # Features: invisible zoning, anti-sort layout guard, dedicated new-files zone,\n\
-             # unique taskbar folder windows, native sticky note, and zero-injection FPS/GPU/CPU HUD.\n\n{}",
-            toml::to_string_pretty(&Self::default())?
+             # unique taskbar folder windows, desktop folder portals, and a compact\n\
+             # zero-injection FPS/GPU/CPU monitor + sticky note panel.\n\n{}",
+            toml::to_string_pretty(self)?
         );
+        if self.portals.is_empty() {
+            content.push_str(
+                "\n# 文件夹指向区示例（取消注释保存即可，后台会自动热加载；也可用 `ghost-desk portal add <路径>`）：\n\
+                 # [[portals]]\n\
+                 # name = \"下载\"\n\
+                 # path = 'D:\\Downloads'\n\
+                 # view = \"details\"   # details / icons / list / tiles / thumbnails\n",
+            );
+        }
         std::fs::write(path, content)
             .with_context(|| format!("Failed to write config to {}", path.display()))?;
         Ok(())

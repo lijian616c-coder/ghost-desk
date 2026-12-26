@@ -5,6 +5,7 @@ pub mod layout;
 pub mod monitor;
 pub mod panel_ui;
 pub mod pinned;
+pub mod portal_ui;
 pub mod snapshot;
 pub mod ui_state;
 pub mod watcher;
